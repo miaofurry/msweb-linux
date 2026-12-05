@@ -16,7 +16,7 @@
 # =============================================================================
 set -euo pipefail
 
-VER="${MSWEB_VERSION:-1.0.8}"
+VER="${MSWEB_VERSION:-1.0.1}"
 PORT="${MSWEB_PORT:-11451}"
 PREFIX="${MSWEB_PREFIX:-/opt/msweb}"
 MIRROR="${MSWEB_MIRROR:-https://dawn.jmjmc.icu}"
@@ -25,6 +25,7 @@ NODE_VERSION="${MSWEB_NODE_VERSION:-22.23.2}"
 WITH_DEPS=1
 WITH_SERVICE=1
 SKIP_CODE=0
+ONLY="${MSWEB_ONLY:-}"
 PKG="MSweb-Linux-${VER}-x64.tar.gz"
 
 C_OK=$'\033[38;5;114m'; C_WARN=$'\033[38;5;221m'; C_ERR=$'\033[38;5;203m'
@@ -44,9 +45,14 @@ while [ $# -gt 0 ]; do
     --version) VER="${2:?}"; PKG="MSweb-Linux-${VER}-x64.tar.gz"; shift 2 ;;
     --no-deps) WITH_DEPS=0; shift ;;
     --deps-only) SKIP_CODE=1; WITH_DEPS=1; shift ;;
+    --only) ONLY="${2:?}"; shift 2 ;;
+    --only=*) ONLY="${1#--only=}"; shift ;;
+    --port=*) PORT="${1#--port=}"; shift ;;
+    --prefix=*) PREFIX="${1#--prefix=}"; shift ;;
+    --mirror=*) MIRROR="${1#--mirror=}"; shift ;;
     --service) WITH_SERVICE=1; shift ;;
     --no-service) WITH_SERVICE=0; shift ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) [ -r "$0" ] && sed -n '2,20p' "$0" || say "用法见 https://github.com/miaofurry/msweb-linux"; exit 0 ;;
     *) die "未知参数：$1" ;;
   esac
 done
@@ -68,6 +74,12 @@ ok "${PRETTY_NAME:-Linux} $(uname -m)"
 TMPD="$(mktemp -d)"
 cleanup() { rm -rf "$TMPD"; }
 trap cleanup EXIT
+
+# 局域网镜像只在真正连得上时才排到前面，否则每下载一个文件都要白等超时。
+if [ -n "$MIRROR_LAN" ]; then
+  curl -fsS --connect-timeout 2 --max-time 3 -o /dev/null "${MIRROR_LAN}/install.sh" 2>/dev/null \
+    || MIRROR_LAN=""
+fi
 
 export DEBIAN_FRONTEND=noninteractive
 APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
@@ -100,7 +112,12 @@ fetch() {
 # --------------------------------------------------------------------- Node --
 step "准备 Node 运行环境"
 NODE_BIN=""
-if command -v node >/dev/null 2>&1; then
+# 已经装过便携 Node 就别再下一次（面板里点「重装组件」会频繁走这里）。
+if [ -x "$PREFIX/runtime/bin/node" ] && [ "$("$PREFIX/runtime/bin/node" -v 2>/dev/null | sed 's/^v//' | cut -d. -f1)" -ge 18 ] 2>/dev/null; then
+  NODE_BIN="$PREFIX/runtime/bin/node"
+  ok "已有内置 Node $("$NODE_BIN" -v)"
+fi
+if [ -z "$NODE_BIN" ] && command -v node >/dev/null 2>&1; then
   NV="$(node -v 2>/dev/null | sed 's/^v//')"
   MAJOR="${NV%%.*}"
   if [ -n "$MAJOR" ] && [ "$MAJOR" -ge 18 ] 2>/dev/null; then NODE_BIN="$(command -v node)"; ok "使用系统 Node v${NV}"; fi
@@ -166,24 +183,61 @@ install_redis() {
   for b in redis-server redis-cli redis-benchmark; do
     [ -f "$work/x/usr/bin/$b" ] && cp "$work/x/usr/bin/$b" "$PREFIX/components/redis/" && chmod +x "$PREFIX/components/redis/$b"
   done
+  # redis-tools 依赖 liblzf / jemalloc，dpkg -x 不会带依赖；缺库就退回装整包
+  # （装完立刻停掉它的系统服务，端口交给面板管）。
+  apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends liblzf1 libjemalloc2 libssl3t64 libssl3 >/dev/null 2>&1 || true
+  if [ -n "$(ldd "$PREFIX/components/redis/redis-server" 2>/dev/null | awk '/not found/')" ]; then
+    apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends redis-server >/dev/null 2>&1 || true
+    systemctl disable --now redis-server >/dev/null 2>&1 || true
+    if [ -x /usr/bin/redis-server ]; then
+      for b in redis-server redis-cli; do
+        [ -x "/usr/bin/$b" ] && ln -sfn "/usr/bin/$b" "$PREFIX/components/redis/$b"
+      done
+    fi
+  fi
   return 0
 }
 
 install_php() {
-  local pkg=""
-  for cand in php8.2-cgi php8.3-cgi php-cgi; do
-    if apt-cache show "$cand" >/dev/null 2>&1; then pkg="$cand"; break; fi
+  # 不同发行版的 PHP 版本差得很远（Debian 12 = 8.2，Ubuntu 24.04 = 8.3，
+  # 26.04 = 8.5），硬编码 php8.2-cgi 会直接失败。先问 apt 哪个 php*-cgi 存在。
+  local pkg="" ver="" cand=""
+  cand="$(apt-cache search --names-only '^php[0-9]+\.[0-9]+-cgi$' 2>/dev/null | awk '{print $1}' | sort -V | tail -1)"
+  if [ -n "$cand" ]; then
+    pkg="$cand"; ver="${cand%-cgi}"
+  elif apt-cache show php-cgi >/dev/null 2>&1; then
+    pkg="php-cgi"; ver="php"
+  else
+    return 1
+  fi
+
+  # 核心包必须成功；失败时把 apt 的真实报错打出来，别只丢一句「未装好」。
+  if ! apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends "$pkg" >"$TMPD/php.log" 2>&1; then
+    warn "apt 安装 $pkg 失败："
+    grep -E '^(E:|Err:|错误[:：])' "$TMPD/php.log" | head -3 | sed 's/^/      /'
+    return 1
+  fi
+
+  # 扩展包一个一个装：某个扩展在源里没有，不该拖垮整个 PHP。
+  for ext in mysql curl gd mbstring xml zip intl sqlite3 opcache; do
+    apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends "${ver}-${ext}" >/dev/null 2>&1 || true
   done
-  [ -n "$pkg" ] || return 1
-  local ver="${pkg%-cgi}"
-  apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends \
-    "$pkg" "${ver}-mysql" "${ver}-curl" "${ver}-gd" "${ver}-mbstring" \
-    "${ver}-xml" "${ver}-zip" "${ver}-intl" "${ver}-sqlite3" "${ver}-opcache" >/dev/null 2>&1 || true
-  local cgi="/usr/bin/php-cgi"
-  [ -x "$cgi" ] || return 1
+
+  # 真正的 CGI 二进制可能叫 php-cgi、php8.5-cgi，也可能只在 alternatives 里。
+  local cgi="" f
+  for f in "$(command -v php-cgi 2>/dev/null)" /usr/bin/php-cgi /usr/bin/php*-cgi; do
+    [ -n "$f" ] && [ -x "$f" ] && { cgi="$f"; break; }
+  done
+  [ -n "$cgi" ] || return 1
+
   mkdir -p "$PREFIX/components/php"
   ln -sfn "$cgi" "$PREFIX/components/php/php-cgi"
-  [ -x /usr/bin/php ] && ln -sfn /usr/bin/php "$PREFIX/components/php/php"
+  local cli=""
+  for f in "$(command -v php 2>/dev/null)" /usr/bin/php "${cgi%-cgi}"; do
+    [ -n "$f" ] && [ -x "$f" ] && { cli="$f"; break; }
+  done
+  [ -n "$cli" ] && ln -sfn "$cli" "$PREFIX/components/php/php"
+  "$cgi" -v 2>/dev/null | head -1
   return 0
 }
 
@@ -198,7 +252,61 @@ install_mysql() {
   mkdir -p "$PREFIX/components/mysql"
   cp -a "$root/bin" "$root/lib" "$root/share" "$PREFIX/components/mysql/" 2>/dev/null || true
   [ -d "$root/support-files" ] && cp -a "$root/support-files" "$PREFIX/components/mysql/" || true
-  apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends libaio1 libnuma1 libncurses6 libtinfo6 >/dev/null 2>&1 || true
+  # MySQL 8.0 的共享库依赖：Ubuntu 24.04+ 把 libaio 换成了 t64 ABI，
+  # 二进制里写的还是 libaio.so.1，得手动补一条软链。
+  apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends \
+    libaio1t64 libaio1 libnuma1 libncurses6 libtinfo6 libzstd1 liblz4-1 \
+    libssl3t64 libssl3 >/dev/null 2>&1 || true
+  local libdir="/usr/lib/x86_64-linux-gnu"
+  if [ ! -e "$libdir/libaio.so.1" ]; then
+    for cand in "$libdir/libaio.so.1t64" "$libdir"/libaio.so.1t64.*; do
+      if [ -e "$cand" ]; then ln -sfn "$cand" "$libdir/libaio.so.1" 2>/dev/null && break; fi
+    done
+  fi
+  local missing
+  missing="$("$PREFIX/components/mysql/bin/mysqld" --version 2>&1 | grep -o 'cannot open shared object file' || true)"
+  [ -z "$missing" ] || warn "mysqld 缺少动态库：$(ldd "$PREFIX/components/mysql/bin/mysqld" 2>/dev/null | awk '/not found/{print $1}' | tr '\n' ' ')"
+
+  # Ubuntu 24.04+ 已经没有 libaio1/libaio1t64，Oracle 的 8.0 minimal 包直接跑不起来。
+  # 与其让用户对着一个永远起不来的 MySQL，不如换成发行版自带的 MariaDB——
+  # 面板本来就兼容 mariadbd / mariadb-install-db。
+  if ! "$PREFIX/components/mysql/bin/mysqld" --version >/dev/null 2>&1; then
+    warn "内置 MySQL 在这台机器上缺库，改用发行版 MariaDB"
+    apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends \
+      mariadb-server mariadb-client mariadb-server-core mariadb-client-core >/dev/null 2>&1 || true
+    systemctl disable --now mariadb >/dev/null 2>&1 || true
+    if [ -x /usr/sbin/mariadbd ] && [ -x /usr/bin/mariadb ]; then
+      rm -rf "$PREFIX/components/mysql"
+      mkdir -p "$PREFIX/components/mysql/bin"
+      ln -sfn /usr/sbin/mariadbd     "$PREFIX/components/mysql/bin/mariadbd"
+      ln -sfn /usr/bin/mariadb       "$PREFIX/components/mysql/bin/mysql"
+      ln -sfn /usr/bin/mariadb       "$PREFIX/components/mysql/bin/mariadb"
+      ln -sfn /usr/bin/mariadb-admin "$PREFIX/components/mysql/bin/mysqladmin"
+      ln -sfn /usr/bin/mariadb-dump  "$PREFIX/components/mysql/bin/mysqldump"
+      command -v mariadb-install-db >/dev/null 2>&1 \
+        || ln -sfn /usr/bin/mariadb-install-db "$PREFIX/components/mysql/bin/" 2>/dev/null || true
+      # 发行版的 mariadbd 带 AppArmor 配置，只允许 /var/lib/mysql；把我们的前缀
+      # 追加进 local 配置再重载，否则初始化会以「Permission denied」告终。
+      if [ -f /etc/apparmor.d/mariadbd ] && [ -f "$PREFIX/linux/mariadb.apparmor" ]; then
+        mkdir -p /etc/apparmor.d/local
+        sed "s#/opt/msweb#$PREFIX#g" "$PREFIX/linux/mariadb.apparmor" > /etc/apparmor.d/local/mariadbd
+        command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -r /etc/apparmor.d/mariadbd >/dev/null 2>&1 || true
+      fi
+      # MariaDB 没有 --initialize-insecure，用 mariadb-install-db；root 身份跑一次，
+      # 面板以后只管启动，不会再碰初始化。
+      if [ ! -d "$PREFIX/data/mysql/mysql" ]; then
+        mkdir -p "$PREFIX/data/mysql"
+        chown -R "$RUN_USER" "$PREFIX/data/mysql" 2>/dev/null || true
+        mariadb-install-db --datadir="$PREFIX/data/mysql" \
+          --auth-root-authentication-method=normal --skip-test-db --user="$RUN_USER" >/dev/null 2>&1 \
+          || warn "MariaDB 数据目录初始化失败，可在面板里点重试"
+      fi
+      ok "使用 MariaDB $(/usr/sbin/mariadbd --version 2>/dev/null | awk '{print $3}')"
+    else
+      warn "MariaDB 也没装上，MySQL 组件不可用"
+      return 1
+    fi
+  fi
   return 0
 }
 
@@ -231,6 +339,9 @@ if [ "$WITH_DEPS" -eq 1 ]; then
   for pair in "nginx:install_nginx" "redis:install_redis" "php:install_php" \
               "mysql:install_mysql" "frp:install_frp" "cloudflared:install_cloudflared"; do
     id="${pair%%:*}"; fn="${pair##*:}"
+    if [ -n "$ONLY" ] && [ "$ONLY" != "all" ]; then
+      case ",$ONLY," in *",$id,"*) ;; *) continue ;; esac
+    fi
     if "$fn"; then ok "$id"; else warn "$id 未装好（面板里会显示未安装，可稍后重跑：sudo msweb.sh deps）"; fi
   done
 fi
@@ -239,10 +350,26 @@ fi
 step "生成面板配置"
 mkdir -p "$PREFIX/data/logs" "$PREFIX/data/run"
 if [ -f "$PREFIX/data/config.json" ]; then
+  FIRST_RUN=0
   ok "沿用已有 data/config.json（升级模式）"
+  # 面板不是 root 跑的话，80/443 根本绑不上（会报 Permission denied）——
+  # 老配置里如果是 80，就地改成 8081/8443。
+  if [ "$RUN_USER" != "root" ] && [ -n "${NODE_BIN:-}" ]; then
+    "$NODE_BIN" - "$PREFIX/data/config.json" <<'PATCH' >/dev/null 2>&1 || true
+const fs = require('fs');
+const [file] = process.argv.slice(2);
+const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+let changed = false;
+cfg.nginx = cfg.nginx || {};
+if (!cfg.nginx.port || cfg.nginx.port < 1024) { cfg.nginx.port = 8081; changed = true; }
+if (!cfg.nginx.sslPort || cfg.nginx.sslPort < 1024) { cfg.nginx.sslPort = 8443; changed = true; }
+if (changed) fs.writeFileSync(file, JSON.stringify(cfg, null, 2));
+PATCH
+  fi
 else
-  NGINX_PORT=80;    port_busy 80   && NGINX_PORT=8081
-  NGINX_SSL=443;    port_busy 443  && NGINX_SSL=8443
+  FIRST_RUN=1
+  NGINX_PORT=80;    if [ "$RUN_USER" != "root" ]; then NGINX_PORT=8081; else port_busy 80 && NGINX_PORT=8081; fi
+  NGINX_SSL=443;    if [ "$RUN_USER" != "root" ]; then NGINX_SSL=8443; else port_busy 443 && NGINX_SSL=8443; fi
   MYSQL_PORT=3306;  port_busy 3306 && MYSQL_PORT=3307
   REDIS_PORT=6379;  port_busy 6379 && REDIS_PORT=6380
   PHP_PORT=9000;    port_busy 9000 && PHP_PORT=9001
@@ -267,7 +394,7 @@ chmod -R u+rwX,go+rX "$PREFIX/app" "$PREFIX/web" "$PREFIX/plugins" \
 chmod -R u+rwX "$PREFIX/data" "$PREFIX/runtime" 2>/dev/null || true
 chmod 755 "$PREFIX/runtime" "$PREFIX/runtime/bin" 2>/dev/null || true
 chmod 755 "$PREFIX/runtime/bin/node" 2>/dev/null || true
-chmod 755 "$PREFIX/linux/msweb.sh" 2>/dev/null || true
+chmod 755 "$PREFIX/linux/msweb.sh" "$PREFIX/linux/install.sh" 2>/dev/null || true
 
 # -------------------------------------------------------------------- 启动 --
 if [ "$SKIP_CODE" -eq 0 ]; then
@@ -276,12 +403,24 @@ if [ -d /run/systemd/system ] && [ "$WITH_SERVICE" -eq 1 ]; then
   # NAS / 服务器一律走 systemd：重启自启，也不会被登录会话清理掉。
   "$PREFIX/linux/msweb.sh" service "$RUN_USER" >/dev/null 2>&1 || true
 else
-  if [ "$RUN_USER" != "root" ]; then
+  # 没有 systemd（或者 --no-service）时手动起。注意别用 su：那样进程属于一个
+  # 登录会话，会话一结束就会被 systemd-logind 收掉；setpriv 只是降权，不属于
+  # 任何会话，进程能活下来。
+  if [ "$RUN_USER" != "root" ] && command -v setpriv >/dev/null 2>&1; then
+    runas_group="$(id -gn "$RUN_USER" 2>/dev/null || echo "$RUN_USER")"
+    env HOME="/home/$RUN_USER" setpriv --reuid="$RUN_USER" --regid="$runas_group" --init-groups \
+      setsid "$PREFIX/linux/msweb.sh" start >/dev/null 2>&1 || true
+  elif [ "$RUN_USER" != "root" ]; then
     su -s /bin/sh "$RUN_USER" -c "$PREFIX/linux/msweb.sh restart" >/dev/null 2>&1 || true
   else
     "$PREFIX/linux/msweb.sh" restart >/dev/null 2>&1 || true
   fi
 fi
+# 首次初始化要建库、写初始账号，给它几秒；否则「账号密码」那一段会空着。
+for _ in $(seq 1 20); do
+  [ -f "$PREFIX/data/logs/initial-credentials.log" ] && break
+  sleep 0.5
+done
 sleep 3
 
 if "$PREFIX/linux/msweb.sh" status >/dev/null 2>&1; then
@@ -290,12 +429,41 @@ else
   warn "面板没有起来，看看日志：tail -50 $PREFIX/data/logs/panel.out"
 fi
 
+# --------------------------------------------------- 面板内重装组件（提权） --
+# 面板以普通用户跑，点「安装组件」时需要一个不用输密码的入口。这里只放行
+# 一个白名单包装脚本，参数只能是那几个组件名，大写小写都不行。
+if [ "$RUN_USER" != "root" ] && [ -d /etc/sudoers.d ]; then
+  cat > /usr/local/sbin/msweb-deps <<WRAP
+#!/bin/sh
+set -eu
+case "\${1:-all}" in
+  all|nginx|mysql|redis|php|frp|cloudflared) id="\${1:-all}" ;;
+  *) echo "未知组件：\$1" >&2; exit 2 ;;
+esac
+exec bash "${PREFIX}/linux/install.sh" --prefix "${PREFIX}" --deps-only --only="\$id"
+WRAP
+  chmod 755 /usr/local/sbin/msweb-deps
+  printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/msweb-deps\n' "$RUN_USER" > /etc/sudoers.d/msweb-deps
+  chmod 440 /etc/sudoers.d/msweb-deps
+  if command -v visudo >/dev/null 2>&1 && ! visudo -cf /etc/sudoers.d/msweb-deps >/dev/null 2>&1; then
+    rm -f /etc/sudoers.d/msweb-deps
+    warn "sudoers 规则没通过校验，面板内的组件安装将不可用（仍可用 sudo msweb deps）"
+  fi
+fi
+
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 printf '\n%s  ✔ 安装完成%s\n' "$C_OK" "$C_OFF"
 printf '     本机面板   http://%s:%s\n' "${IP:-127.0.0.1}" "$PORT"
-printf '     首次登录用的账号密码在：%s\n' "$PREFIX/data/logs/initial-credentials.log"
+
+# 首次安装：直接把一次性的账号密码打在屏幕上，不用去翻日志文件。
+if [ "${FIRST_RUN:-0}" -eq 1 ] && [ -f "$PREFIX/data/logs/initial-credentials.log" ]; then
+  printf '\n     首次登录账号密码（只显示这一次）：\n'
+  sed -n '1,6p' "$PREFIX/data/logs/initial-credentials.log" | sed 's/^/       /'
+  printf '\n     %s已保存到 %s/data/logs/initial-credentials.log%s\n' "$C_DIM" "$PREFIX" "$C_OFF"
+fi
+
 printf '     启停命令   sudo msweb start|stop|restart|status|logs|deps\n'
-printf '     公网访问   在 Cloudflare 隧道里加一条 work.jmjmc.icu → http://localhost:%s\n\n' "$PORT"
+printf '     公网访问   用 Cloudflare 隧道 / FRP 把自己域名指向 http://127.0.0.1:%s 即可\n\n' "$PORT"
 else
   printf '\n%s  ✔ 组件处理完成%s\n\n' "$C_OK" "$C_OFF"
 fi
