@@ -2,7 +2,7 @@
 
 MSweb 建站面板的 Linux 版安装脚本。一条命令装好 Node 运行时、面板本体，以及 nginx / MySQL / Redis / PHP 四件套，装完直接能建站。
 
-- 支持：Debian 12 / Ubuntu 22.04+（x86_64）
+- 支持：Debian 12 / Ubuntu 22.04+（含 24.04 / 26.04，x86_64）
 - 面板端口：`11451`
 - 组件端口自动避让：80→8081、443→8443、3306→3307、6379→6380、9000→9001（被占用时才改）
 - 装成 systemd 服务，开机自启；数据在 `<安装目录>/data/`，重复执行脚本＝升级，不会覆盖站点和数据库
@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/miaofurry/msweb-linux/main/install.
 curl -fsSL https://dawn.jmjmc.icu/install.sh | sudo bash
 ```
 
-装完打开 `http://<服务器IP>:11451`。**首次登录的账号密码在 `/opt/msweb/data/logs/initial-credentials.log`**，第一次登录会要求改密码。
+装完打开 `http://<服务器IP>:11451`。**初始账号密码在安装结束时会直接打在屏幕上**（同时写进 `/opt/msweb/data/logs/initial-credentials.log`），第一次登录按要求改掉用户名和密码。
 
 ## 常用参数
 
@@ -57,14 +57,16 @@ Linux 版不下载 Windows 的 zip 包，而是直接用系统包：
 
 | 组件 | 来源 |
 | --- | --- |
-| Node | 优先用系统 `node`（≥18），否则从镜像取官方 v22 免安装包 |
-| nginx | `apt-get download` + `dpkg -x` 提取二进制（不会自动起服务抢 80 端口） |
-| PHP | `apt install php8.x-cgi` 及常用扩展，软链到 `components/php/php-cgi` |
-| MySQL | Oracle 官方 minimal tarball（8.0.28），首次启动自动 `--initialize-insecure` |
-| Redis | 系统已装则软链，否则从 `redis-tools` 提取 |
+| Node | 优先用内置 `runtime/node`，其次系统 `node`（≥18），最后从镜像取官方 v22 免安装包 |
+| nginx | `apt-get download` + `dpkg -x` 提取二进制（不会自动起服务抢 80 端口）；端口 <1024 绑不上时自动落到 8081/8443 |
+| PHP | 先问 apt 有哪些 `phpX.Y-cgi` 取最高版本（26.04 是 8.5），扩展逐个装，软链到 `components/php/php-cgi` |
+| MySQL | 先试 Oracle 官方 minimal tarball（8.0.28）；缺 `libaio` 起不来时自动回退发行版 MariaDB，并写好 AppArmor 白名单、以 root 完成数据目录初始化 |
+| Redis | 系统已装则软链，否则从 `redis-tools` 提取，缺 `liblzf` 时回退 `redis-server` 包 |
 | frpc / cloudflared | 从镜像下载；系统已装 cloudflared 则软链 |
 
-面板里这些组件的「安装」按钮在 Linux 上只做提示，真正的安装入口是 `sudo msweb deps`。
+安装器会创建 `/usr/local/sbin/msweb-deps`（白名单：nginx/mysql/redis/php/frp/cloudflared）和对应的
+`/etc/sudoers.d/msweb-deps`（NOPASSWD）。这样面板里点「安装 / 重装组件」是真的会装，进度也会走任务条，
+不需要再回终端敲 `sudo msweb deps`（那条命令仍然保留，方便命令行操作）。
 
 ## 卸载
 
@@ -85,7 +87,7 @@ tail -50 /opt/msweb/data/logs/panel.log
 
 **端口被占用？** 重跑安装脚本会自动挑空闲端口，也可以手动 `--port`。
 
-**想换域名访问？** 在 Cloudflare 隧道里加一条：`work.jmjmc.icu → http://localhost:11451`。
+**想换域名访问？** 在 Cloudflare 隧道（或 FRP）里加一条：`你的域名 → http://127.0.0.1:11451`。
 
 ---
 
