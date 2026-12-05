@@ -135,7 +135,7 @@ fi
 # --------------------------------------------------------------------- 面板 --
 if [ "$SKIP_CODE" -eq 0 ]; then
   step "解开面板 ${VER}"
-  fetch "$PKG" "$TMPD/$PKG" "https://github.com/miaofurry/MSweb/releases/download/v${VER}/${PKG}" \
+  fetch "$PKG" "$TMPD/$PKG" "https://github.com/miaofurry/msweb-linux/releases/download/v${VER}/${PKG}" \
     || die "面板包下载失败：$PKG"
   mkdir -p "$PREFIX"
   tar -xzf "$TMPD/$PKG" -C "$PREFIX" --strip-components=1
