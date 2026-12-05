@@ -1,0 +1,14 @@
+# MSweb — 面板把 MariaDB 的数据目录放在自己的安装前缀里，
+# 系统的 mariadbd AppArmor 配置只允许 /var/lib/mysql，这里追加白名单。
+/opt/msweb/data/mysql/ rwk,
+/opt/msweb/data/mysql/** rwk,
+/opt/msweb/data/conf/ rwk,
+/opt/msweb/data/conf/** rwk,
+/opt/msweb/data/tmp/ rwk,
+/opt/msweb/data/tmp/** rwk,
+/opt/msweb/data/run/ rwk,
+/opt/msweb/data/run/** rwk,
+/opt/msweb/data/logs/ rwk,
+/opt/msweb/data/logs/** rwk,
+capability setgid,
+capability setuid,
