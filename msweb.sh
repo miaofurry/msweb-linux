@@ -160,7 +160,7 @@ status() {
 
 deps() {
   printf '  %s▸ 重新安装组件%s\n' "$C_ORG" "$C_OFF"
-  bash "$PREFIX/linux/install.sh" --prefix "$PREFIX" --deps-only
+  bash "$PREFIX/linux/install.sh" --prefix "$PREFIX" --deps-only ${1:+--only="$1"}
 }
 
 install_service() {
