@@ -1,0 +1,15 @@
+[Unit]
+Description=MSweb download mirror (13141)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user
+WorkingDirectory=/vol1/msweb-downloads
+ExecStart=/usr/bin/python3 -m http.server 13141 --bind 0.0.0.0 --directory /vol1/msweb-downloads
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
