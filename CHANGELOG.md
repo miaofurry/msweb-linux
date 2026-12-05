@@ -1,0 +1,39 @@
+# 更新日志 / Changelog（MSweb Linux）
+
+版本号规则：`1.0` → `1.0.1` → `1.0.2` 递增，**旧版本保留不删**。
+从 1.0.1 起，Linux 版整体托管在本仓库（脚本、安装包、版本记录）；Windows 三版在主仓库
+[miaofurry/MSweb](https://github.com/miaofurry/MSweb)。
+
+## [1.0.1] — 2026-12-05
+
+修复实际使用中踩到的四个问题，并把 Linux 版迁到本仓库。
+
+### 修复
+- **PHP 装不上**：脚本不再写死 `php8.2-cgi` / `php8.3-cgi`，先问 apt 有哪些 `phpX.Y-cgi`
+  取最高版本（Ubuntu 26.04 自动装 `php8.5-cgi`）；扩展逐个安装，某个缺了不拖垮整体；
+  装完打印 `php-cgi -v` 自证
+- **面板里点「安装」只弹提示**：现在真的会装。安装器写白名单包装
+  `/usr/local/sbin/msweb-deps` + `/etc/sudoers.d/msweb-deps`（NOPASSWD，只接受
+  nginx/mysql/redis/php/frp/cloudflared），面板以普通用户调它，进度照样进任务条
+- **一键安装不显示账号密码**：首次安装结束时直接把 `initial-credentials.log` 的内容打在屏幕上
+- **公网提示写死作者域名**：改成通用说法（Cloudflare 隧道 / FRP 指向 `http://127.0.0.1:<端口>`）
+
+### 平台兼容（实测 Ubuntu 26.04）
+- MySQL 官方 minimal 包缺 `libaio` 起不来 → 自动回退发行版 MariaDB（注入 AppArmor 白名单 + root 初始化数据目录）
+- nginx 非 root 绑不了 80/443 → 自动落到 8081/8443，临时目录写进站点目录
+- Redis 缺 `liblzf` → 自动回退 `redis-server` 包
+
+### 调整
+- **仓库迁移**：Linux 版从主仓库迁到 `miaofurry/msweb-linux`；主仓 Releases 里的 Linux 资产已移除，
+  `install.sh` 的安装包下载地址指向本仓 Releases，国内镜像不受影响
+
+## [1.0] — 2026-12-04
+
+首个 Linux 版（内容对应主仓库当时的 1.0.8）。
+
+### 新增
+- **一键部署**：`curl -fsSL https://raw.githubusercontent.com/miaofurry/msweb-linux/main/install.sh | sudo bash`，
+  国内镜像 `https://dawn.jmjmc.icu/install.sh`
+- Node 运行时（内置优先）、面板本体解包、组件按系统包方式安装、端口自动避让、systemd 服务
+- `msweb` 命令：`start` / `stop` / `restart` / `status` / `logs` / `follow` / `deps` / `service`
+- 卸载脚本 `uninstall.sh`（默认保留数据，`--purge` 连目录删）
