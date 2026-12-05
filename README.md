@@ -1,6 +1,8 @@
 # MSweb Linux · 一键部署
 
-MSweb 建站面板的 Linux 版安装脚本。一条命令装好 Node 运行时、面板本体，以及 nginx / MySQL / Redis / PHP 四件套，装完直接能建站。
+MSweb 建站面板的 **Linux 版仓库**（1.0.1 起从主仓库整体迁到这里）。一条命令装好 Node 运行时、
+面板本体，以及 nginx / MySQL / Redis / PHP 四件套，装完直接能建站。Windows 的 Lite / 标准版 / 桌面版
+在主仓库 [miaofurry/MSweb](https://github.com/miaofurry/MSweb)。
 
 - 支持：Debian 12 / Ubuntu 22.04+（含 24.04 / 26.04，x86_64）
 - 面板端口：`11451`
@@ -20,6 +22,18 @@ curl -fsSL https://dawn.jmjmc.icu/install.sh | sudo bash
 ```
 
 装完打开 `http://<服务器IP>:11451`。**初始账号密码在安装结束时会直接打在屏幕上**（同时写进 `/opt/msweb/data/logs/initial-credentials.log`），第一次登录按要求改掉用户名和密码。
+
+## 下载（Releases）
+
+安装包在 [本仓库 Releases](https://github.com/miaofurry/msweb-linux/releases)，版本号 `1.0` → `1.0.1` → `1.0.2`
+递增，**旧版本一直保留**：
+
+| 版本 | 安装包 |
+| --- | --- |
+| v1.0.1（当前，安装修复版） | [MSweb-Linux-1.0.1-x64.tar.gz](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.1/MSweb-Linux-1.0.1-x64.tar.gz) |
+| v1.0（首个 Linux 版） | [MSweb-Linux-1.0-x64.tar.gz](https://github.com/miaofurry/msweb-linux/releases/download/v1.0/MSweb-Linux-1.0-x64.tar.gz) |
+
+国内镜像也有同样的包：`https://dawn.jmjmc.icu/<文件名>`。版本变化看 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 常用参数
 
@@ -89,6 +103,19 @@ tail -50 /opt/msweb/data/logs/panel.log
 
 **想换域名访问？** 在 Cloudflare 隧道（或 FRP）里加一条：`你的域名 → http://127.0.0.1:11451`。
 
+## 打包（给维护者）
+
+安装包 = 主仓库的 `app/ web/ plugins/ docs/` 面板代码 + 本仓库的 `linux/` 脚本：
+
+```bash
+# 先克隆主仓库源码，再在本仓库里执行
+node package_linux.mjs --source ../MSweb
+# 产物：dist/MSweb-Linux-<版本>-x64.tar.gz + .sha256
+```
+
+版本号读取主仓库 `app/version.mjs`；打包后把产物传到 GitHub Releases 和国内镜像
+（NAS 的 `/vol1/msweb-downloads/`）即可，`install.sh` 会优先走镜像。
+
 ---
 
-主仓库：[miaofurry/MSweb](https://github.com/miaofurry/MSweb) · 面板本体（Lite / 标准版 / 桌面版 / Linux 版同版本号）
+主仓库：[miaofurry/MSweb](https://github.com/miaofurry/MSweb) · Windows 三版（Lite / 标准版 / 桌面版）；本仓库 = Linux 版
