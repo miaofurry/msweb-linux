@@ -14,12 +14,13 @@
 #  脚本做的事：装 Node 运行时 → 解开面板 → 从镜像拉组件 → 写端口配置 →
 #  启动面板。重复执行等于升级，data/ 目录不会被覆盖。
 #
-#  架构：x86_64 与 aarch64（ARM64）都支持，安装包 / Node / frp / cloudflared
-#  按 uname -m 自动选；ARM64 的 MySQL 走发行版 MariaDB（Oracle 没有 8.0.28 的 arm 包）。
+#  架构：x86_64、aarch64（ARM64）、armv7l（32 位 ARM / armhf）都支持，安装包 /
+#  Node / frp / cloudflared 按 uname -m 自动选；ARM 上 MySQL 走发行版 MariaDB
+#  （Oracle 只出了 x86_64 的 8.0.28 minimal 包）。
 # =============================================================================
 set -euo pipefail
 
-VER="${MSWEB_VERSION:-1.0.2}"
+VER="${MSWEB_VERSION:-1.0.3}"
 PORT="${MSWEB_PORT:-11451}"
 PREFIX="${MSWEB_PREFIX:-/opt/msweb}"
 MIRROR="${MSWEB_MIRROR:-https://dawn.jmjmc.icu}"
@@ -64,7 +65,9 @@ ARCH_RAW="$(uname -m)"
 case "$ARCH_RAW" in
   x86_64|amd64)  ARCH=x64;   NODE_ARCH=x64;   FRP_ARCH=amd64; CF_ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64; NODE_ARCH=arm64; FRP_ARCH=arm64; CF_ARCH=arm64 ;;
-  *) die "不支持的 CPU 架构：$ARCH_RAW（支持 x86_64 / aarch64）" ;;
+  armv7l|armv8l|armhf) ARCH=arm32; NODE_ARCH=armv7l; FRP_ARCH=arm; CF_ARCH=arm ;;
+  armv6l) die "暂不支持 armv6l（树莓派 1/Zero）：Node 22 没有 armv6 构建，请换 armv7 设备" ;;
+  *) die "不支持的 CPU 架构：$ARCH_RAW（支持 x86_64 / aarch64 / armv7l）" ;;
 esac
 PKG="MSweb-Linux-${VER}-${ARCH}.tar.gz"
 
