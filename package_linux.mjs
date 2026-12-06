@@ -2,13 +2,13 @@
 /**
  * Build the Linux release tarball.
  *
- *   node package_linux.mjs --source ../MSweb
+ *   node package_linux.mjs --source ../MSweb [--arch x64|arm64]
  *
  * 面板代码（app/web/plugins/docs 等）取自 --source 指向的主仓库 checkout；
  * linux/ 安装脚本取自本仓库。输出：
  *
- *   dist/MSweb-Linux-<version>-x64.tar.gz
- *   dist/MSweb-Linux-<version>-x64.tar.gz.sha256
+ *   dist/MSweb-Linux-<version>-<arch>.tar.gz
+ *   dist/MSweb-Linux-<version>-<arch>.tar.gz.sha256
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +24,11 @@ const argOf = name => {
   return i >= 0 ? argv[i + 1] : null;
 };
 const SOURCE = path.resolve(argOf('--source') || process.env.MSWEB_SOURCE || path.join(HERE, '..', 'MSweb'));
+const ARCH = (argOf('--arch') || process.env.MSWEB_ARCH || 'x64').toLowerCase();
+if (!['x64', 'arm64'].includes(ARCH)) {
+  console.error(`未知架构：${ARCH}（支持 x64 / arm64）`);
+  process.exit(1);
+}
 
 const versionFile = path.join(SOURCE, 'app', 'version.mjs');
 if (!fs.existsSync(versionFile)) {
@@ -37,7 +42,7 @@ if (!VERSION) {
 }
 
 const DIST = path.join(HERE, 'dist');
-const STAGE_NAME = `MSweb-Linux-${VERSION}-x64`;
+const STAGE_NAME = `MSweb-Linux-${VERSION}-${ARCH}`;
 const STAGE = path.join(DIST, STAGE_NAME);
 
 const C = process.stdout.isTTY
@@ -71,7 +76,7 @@ function sha256(file) {
 
 function main() {
   const started = Date.now();
-  say(`\n${C.o}MSweb-Linux${C.r} ${C.d}package ${VERSION}${C.r}${C.d}  source=${SOURCE}${C.r}\n`);
+  say(`\n${C.o}MSweb-Linux${C.r} ${C.d}package ${VERSION} (${ARCH})${C.r}${C.d}  source=${SOURCE}${C.r}\n`);
 
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(STAGE, { recursive: true });
