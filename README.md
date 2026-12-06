@@ -4,8 +4,8 @@ MSweb 建站面板的 **Linux 版仓库**（1.0.1 起从主仓库整体迁到这
 面板本体，以及 nginx / MySQL / Redis / PHP 四件套，装完直接能建站。Windows 的 Lite / 标准版 / 桌面版
 在主仓库 [miaofurry/MSweb](https://github.com/miaofurry/MSweb)。
 
-- 支持：Debian 12 / Ubuntu 22.04+（含 24.04 / 26.04），x86_64 与 aarch64（ARM64）
-- ARM64 上安装包、Node、frpc、cloudflared 都自动取 arm64 版本；MySQL 用发行版 MariaDB（Oracle 没有 8.0.28 的 arm 包）
+- 支持：Debian 12 / Ubuntu 22.04+（含 24.04 / 26.04），x86_64、aarch64（ARM64）、armv7l（32 位 ARM / armhf）
+- ARM 上安装包、Node、frpc、cloudflared 都自动取对应架构版本；MySQL 用发行版 MariaDB（Oracle 没有 ARM 包）
 - 面板端口：`11451`
 - 组件端口自动避让：80→8081、443→8443、3306→3307、6379→6380、9000→9001（被占用时才改）
 - 装成 systemd 服务，开机自启；数据在 `<安装目录>/data/`，重复执行脚本＝升级，不会覆盖站点和数据库
@@ -31,7 +31,8 @@ curl -fsSL https://dawn.jmjmc.icu/install.sh | sudo bash
 
 | 版本 | 安装包 |
 | --- | --- |
-| v1.0.2（当前，ARM64 支持） | [x64](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.2/MSweb-Linux-1.0.2-x64.tar.gz) · [arm64](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.2/MSweb-Linux-1.0.2-arm64.tar.gz) |
+| v1.0.3（当前，ARM32 支持） | [x64](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.3/MSweb-Linux-1.0.3-x64.tar.gz) · [arm64](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.3/MSweb-Linux-1.0.3-arm64.tar.gz) · [arm32](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.3/MSweb-Linux-1.0.3-arm32.tar.gz) |
+| v1.0.2（ARM64 支持） | [x64](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.2/MSweb-Linux-1.0.2-x64.tar.gz) · [arm64](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.2/MSweb-Linux-1.0.2-arm64.tar.gz) |
 | v1.0.1（安装修复版） | [MSweb-Linux-1.0.1-x64.tar.gz](https://github.com/miaofurry/msweb-linux/releases/download/v1.0.1/MSweb-Linux-1.0.1-x64.tar.gz) |
 | v1.0（首个 Linux 版） | [MSweb-Linux-1.0-x64.tar.gz](https://github.com/miaofurry/msweb-linux/releases/download/v1.0/MSweb-Linux-1.0-x64.tar.gz) |
 
@@ -111,10 +112,13 @@ tail -50 /opt/msweb/data/logs/panel.log
 
 ```bash
 # 先克隆主仓库源码，再在本仓库里执行
-node package_linux.mjs --source ../MSweb --arch x64
-node package_linux.mjs --source ../MSweb --arch arm64
+node package_linux.mjs --source ../MSweb --arch x64 --version 1.0.3
+node package_linux.mjs --source ../MSweb --arch arm64 --version 1.0.3
+node package_linux.mjs --source ../MSweb --arch arm32 --version 1.0.3
 # 产物：dist/MSweb-Linux-<版本>-<arch>.tar.gz + .sha256
 ```
+
+`--version` 可以独立于主仓库推进 Linux 发行版号，打包时会把面板里的 `app/version.mjs` 一起改成该版本。
 
 版本号读取主仓库 `app/version.mjs`；打包后把产物传到 GitHub Releases 和国内镜像
 （NAS 的 `/vol1/msweb-downloads/`）即可，`install.sh` 会优先走镜像。
