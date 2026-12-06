@@ -4,6 +4,22 @@
 从 1.0.1 起，Linux 版整体托管在本仓库（脚本、安装包、版本记录）；Windows 三版在主仓库
 [miaofurry/MSweb](https://github.com/miaofurry/MSweb)。
 
+## [1.0.2] — 2026-12-06
+
+Linux 版支持 ARM64（aarch64），同样一条命令装完；x86_64 安装包同步重出（脚本同源）。
+
+### 新增
+- **ARM64 全链路**：`install.sh` 按 `uname -m` 自动判定架构，安装包、Node、frpc、cloudflared
+  都取对应 arm64 资产；`MSweb-Linux-1.0.2-arm64.tar.gz` 与 x64 包并列发布
+- 打包脚本 `package_linux.mjs` 增加 `--arch x64|arm64`，产物名带架构后缀
+
+### 修复
+- ARM64 上 MySQL 不再硬找 Oracle 8.0.28（官方没有 aarch64 包），直接走发行版 MariaDB：
+  装包 → AppArmor 白名单 → `mariadb-install-db` 初始化 → 软链进 `components/mysql/bin`
+- x64 的 Oracle MySQL 下载补官方源兜底（镜像缺包时改走 dev.mysql.com）
+- frpc / cloudflared 下载补 GitHub 官方兜底；cloudflared 固定 `2026.12.0`（latest 重定向在部分网络下超时）
+- `libaio.so.1` 软链改用 `dpkg-architecture` 取真实 multiarch 路径，不再写死 `x86_64-linux-gnu`
+
 ## [1.0.1] — 2026-12-05
 
 修复实际使用中踩到的四个问题，并把 Linux 版迁到本仓库。
