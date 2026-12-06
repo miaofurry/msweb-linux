@@ -4,6 +4,21 @@
 从 1.0.1 起，Linux 版整体托管在本仓库（脚本、安装包、版本记录）；Windows 三版在主仓库
 [miaofurry/MSweb](https://github.com/miaofurry/MSweb)。
 
+## [1.0.3] — 2026-12-06
+
+补上 32 位 ARM（armv7l / armhf），ARM 三档架构齐了。
+
+### 新增
+- **ARM32 全链路**：`install.sh` 识别 `armv7l` / `armv8l` / `armhf` → `ARCH=arm32`，安装包、
+  Node（官方 `linux-armv7l`）、frpc（`linux_arm`）、cloudflared（`linux-arm`）全部取 32 位版本；
+  新增 `MSweb-Linux-1.0.3-arm32.tar.gz`
+- `package_linux.mjs` 支持 `--arch arm32`，并新增 `--version`，Linux 发行版号可独立于主仓推进
+  （打包时同步改写面板 `app/version.mjs`）
+
+### 说明
+- ARM32 上 MySQL 同样走发行版 MariaDB（Oracle 没有 32 位 ARM 包）
+- `armv6l`（树莓派 1 / Zero）明确拒绝：Node 22 没有 armv6 构建，提示换 armv7 设备
+
 ## [1.0.2] — 2026-12-06
 
 Linux 版支持 ARM64（aarch64），同样一条命令装完；x86_64 安装包同步重出（脚本同源）。
