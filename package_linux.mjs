@@ -2,7 +2,7 @@
 /**
  * Build the Linux release tarball.
  *
- *   node package_linux.mjs --source ../MSweb [--arch x64|arm64]
+ *   node package_linux.mjs --source ../MSweb [--arch x64|arm64|arm32] [--version 1.0.3]
  *
  * 面板代码（app/web/plugins/docs 等）取自 --source 指向的主仓库 checkout；
  * linux/ 安装脚本取自本仓库。输出：
@@ -25,8 +25,8 @@ const argOf = name => {
 };
 const SOURCE = path.resolve(argOf('--source') || process.env.MSWEB_SOURCE || path.join(HERE, '..', 'MSweb'));
 const ARCH = (argOf('--arch') || process.env.MSWEB_ARCH || 'x64').toLowerCase();
-if (!['x64', 'arm64'].includes(ARCH)) {
-  console.error(`未知架构：${ARCH}（支持 x64 / arm64）`);
+if (!['x64', 'arm64', 'arm32'].includes(ARCH)) {
+  console.error(`未知架构：${ARCH}（支持 x64 / arm64 / arm32）`);
   process.exit(1);
 }
 
@@ -35,7 +35,8 @@ if (!fs.existsSync(versionFile)) {
   console.error(`主仓库源码没找到：${SOURCE}（请用 --source <主仓库目录> 指定）`);
   process.exit(1);
 }
-const VERSION = fs.readFileSync(versionFile, 'utf8').match(/export const VERSION = '([^']+)'/)?.[1];
+const SRC_VERSION = fs.readFileSync(versionFile, 'utf8').match(/export const VERSION = '([^']+)'/)?.[1];
+const VERSION = argOf('--version') || SRC_VERSION;
 if (!VERSION) {
   console.error('读不到版本号：' + versionFile);
   process.exit(1);
@@ -90,6 +91,15 @@ function main() {
   for (const file of FILES) {
     const src = path.join(SOURCE, file);
     if (fs.existsSync(src)) { fs.copyFileSync(src, path.join(STAGE, file)); say(`  ${C.g}✔${C.r} ${file}`); }
+  }
+
+  // Linux 发行版可以独立于主仓推进版本号（--version），面板里显示的就是这个值
+  if (VERSION !== SRC_VERSION) {
+    const vf = path.join(STAGE, 'app', 'version.mjs');
+    if (fs.existsSync(vf)) {
+      fs.writeFileSync(vf, fs.readFileSync(vf, 'utf8').replace(/export const VERSION = '[^']+'/, `export const VERSION = '${VERSION}'`), 'utf8');
+      say(`  ${C.g}✔${C.r} version    ${C.d}${SRC_VERSION} → ${VERSION}${C.r}`);
+    }
   }
 
   // linux/ 脚本来自本仓库（仓库根目录，保证 raw 链接 main/install.sh 可用）
