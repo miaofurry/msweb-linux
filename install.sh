@@ -13,20 +13,23 @@
 #
 #  脚本做的事：装 Node 运行时 → 解开面板 → 从镜像拉组件 → 写端口配置 →
 #  启动面板。重复执行等于升级，data/ 目录不会被覆盖。
+#
+#  架构：x86_64 与 aarch64（ARM64）都支持，安装包 / Node / frp / cloudflared
+#  按 uname -m 自动选；ARM64 的 MySQL 走发行版 MariaDB（Oracle 没有 8.0.28 的 arm 包）。
 # =============================================================================
 set -euo pipefail
 
-VER="${MSWEB_VERSION:-1.0.1}"
+VER="${MSWEB_VERSION:-1.0.2}"
 PORT="${MSWEB_PORT:-11451}"
 PREFIX="${MSWEB_PREFIX:-/opt/msweb}"
 MIRROR="${MSWEB_MIRROR:-https://dawn.jmjmc.icu}"
 MIRROR_LAN="${MSWEB_MIRROR_LAN:-http://192.168.1.59:13141}"
 NODE_VERSION="${MSWEB_NODE_VERSION:-22.23.2}"
+CLOUDFLARED_VERSION="${MSWEB_CLOUDFLARED_VERSION:-2026.12.0}"
 WITH_DEPS=1
 WITH_SERVICE=1
 SKIP_CODE=0
 ONLY="${MSWEB_ONLY:-}"
-PKG="MSweb-Linux-${VER}-x64.tar.gz"
 
 C_OK=$'\033[38;5;114m'; C_WARN=$'\033[38;5;221m'; C_ERR=$'\033[38;5;203m'
 C_DIM=$'\033[2m'; C_OFF=$'\033[0m'; C_ORG=$'\033[38;5;209m'
@@ -42,7 +45,7 @@ while [ $# -gt 0 ]; do
     --port) PORT="${2:?}"; shift 2 ;;
     --prefix) PREFIX="${2:?}"; shift 2 ;;
     --mirror) MIRROR="${2:?}"; shift 2 ;;
-    --version) VER="${2:?}"; PKG="MSweb-Linux-${VER}-x64.tar.gz"; shift 2 ;;
+    --version) VER="${2:?}"; shift 2 ;;
     --no-deps) WITH_DEPS=0; shift ;;
     --deps-only) SKIP_CODE=1; WITH_DEPS=1; shift ;;
     --only) ONLY="${2:?}"; shift 2 ;;
@@ -57,6 +60,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+ARCH_RAW="$(uname -m)"
+case "$ARCH_RAW" in
+  x86_64|amd64)  ARCH=x64;   NODE_ARCH=x64;   FRP_ARCH=amd64; CF_ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64; NODE_ARCH=arm64; FRP_ARCH=arm64; CF_ARCH=arm64 ;;
+  *) die "不支持的 CPU 架构：$ARCH_RAW（支持 x86_64 / aarch64）" ;;
+esac
+PKG="MSweb-Linux-${VER}-${ARCH}.tar.gz"
+
 [ "$(id -u)" -eq 0 ] || die "需要 root：请用 curl -fsSL <地址> | sudo bash"
 RUN_USER="${SUDO_USER:-root}"
 if [ "$RUN_USER" = "root" ] && [ -n "${MSWEB_USER:-}" ]; then RUN_USER="$MSWEB_USER"; fi
@@ -68,8 +79,7 @@ say "${C_ORG}  MSweb Linux 安装器${C_OFF}  ${C_DIM}v${VER} · 端口 ${PORT} 
 step "检查系统"
 command -v apt-get >/dev/null || die "目前只支持 Debian / Ubuntu（需要 apt）"
 . /etc/os-release 2>/dev/null || true
-ok "${PRETTY_NAME:-Linux} $(uname -m)"
-[ "$(uname -m)" = "x86_64" ] || die "目前只提供 x86_64 版本"
+ok "${PRETTY_NAME:-Linux} $(uname -m) → ${ARCH}"
 
 TMPD="$(mktemp -d)"
 cleanup() { rm -rf "$TMPD"; }
@@ -123,7 +133,7 @@ if [ -z "$NODE_BIN" ] && command -v node >/dev/null 2>&1; then
   if [ -n "$MAJOR" ] && [ "$MAJOR" -ge 18 ] 2>/dev/null; then NODE_BIN="$(command -v node)"; ok "使用系统 Node v${NV}"; fi
 fi
 if [ -z "$NODE_BIN" ]; then
-  NODE_TAR="node-v${NODE_VERSION}-linux-x64.tar.xz"
+  NODE_TAR="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"
   fetch "$NODE_TAR" "$TMPD/$NODE_TAR" "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TAR}" \
     || die "Node 下载失败，请检查网络或 $MIRROR"
   mkdir -p "$PREFIX/runtime"
@@ -241,13 +251,59 @@ install_php() {
   return 0
 }
 
+install_mariadb() {
+  apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends \
+    mariadb-server mariadb-client mariadb-server-core mariadb-client-core >/dev/null 2>&1 || true
+  systemctl disable --now mariadb >/dev/null 2>&1 || true
+  [ -x /usr/sbin/mariadbd ] && [ -x /usr/bin/mariadb ] || return 1
+  rm -rf "$PREFIX/components/mysql"
+  mkdir -p "$PREFIX/components/mysql/bin"
+  ln -sfn /usr/sbin/mariadbd     "$PREFIX/components/mysql/bin/mariadbd"
+  ln -sfn /usr/bin/mariadb       "$PREFIX/components/mysql/bin/mysql"
+  ln -sfn /usr/bin/mariadb       "$PREFIX/components/mysql/bin/mariadb"
+  ln -sfn /usr/bin/mariadb-admin "$PREFIX/components/mysql/bin/mysqladmin"
+  ln -sfn /usr/bin/mariadb-dump  "$PREFIX/components/mysql/bin/mysqldump"
+  command -v mariadb-install-db >/dev/null 2>&1 \
+    || ln -sfn /usr/bin/mariadb-install-db "$PREFIX/components/mysql/bin/" 2>/dev/null || true
+  # 发行版的 mariadbd 带 AppArmor 配置，只允许 /var/lib/mysql；把我们的前缀
+  # 追加进 local 配置再重载，否则初始化会以「Permission denied」告终。
+  if [ -f /etc/apparmor.d/mariadbd ] && [ -f "$PREFIX/linux/mariadb.apparmor" ]; then
+    mkdir -p /etc/apparmor.d/local
+    sed "s#/opt/msweb#$PREFIX#g" "$PREFIX/linux/mariadb.apparmor" > /etc/apparmor.d/local/mariadbd
+    command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -r /etc/apparmor.d/mariadbd >/dev/null 2>&1 || true
+  fi
+  # MariaDB 没有 --initialize-insecure，用 mariadb-install-db；root 身份跑一次，
+  # 面板以后只管启动，不会再碰初始化。
+  if [ ! -d "$PREFIX/data/mysql/mysql" ]; then
+    mkdir -p "$PREFIX/data/mysql"
+    chown -R "$RUN_USER" "$PREFIX/data/mysql" 2>/dev/null || true
+    mariadb-install-db --datadir="$PREFIX/data/mysql" \
+      --auth-root-authentication-method=normal --skip-test-db --user="$RUN_USER" >/dev/null 2>&1 \
+      || warn "MariaDB 数据目录初始化失败，可在面板里点重试"
+  fi
+  ok "使用 MariaDB $(/usr/sbin/mariadbd --version 2>/dev/null | awk '{print $3}')"
+  return 0
+}
+
 install_mysql() {
+  # Oracle 只为 x86_64 出 8.0.28 的 minimal 包；ARM64 直接走发行版 MariaDB，
+  # 面板本来就兼容 mariadbd / mariadb-install-db。
+  if [ "$ARCH" != "x64" ]; then
+    warn "ARM64 没有对应的 Oracle MySQL 8.0 包，改用发行版 MariaDB"
+    install_mariadb && return 0
+    warn "MariaDB 也没装上，MySQL 组件不可用"
+    return 1
+  fi
   local tar="mysql-8.0.28-linux-glibc2.17-x86_64-minimal.tar.xz"
-  fetch "$tar" "$TMPD/$tar" || return 1
+  if ! fetch "$tar" "$TMPD/$tar" "https://dev.mysql.com/get/Downloads/MySQL-8.0/$tar"; then
+    warn "Oracle MySQL 包下载失败，改用发行版 MariaDB"
+    install_mariadb && return 0
+    return 1
+  fi
   mkdir -p "$TMPD/mysqlx"
-  tar -xJf "$TMPD/$tar" -C "$TMPD/mysqlx" || return 1
+  tar -xJf "$TMPD/$tar" -C "$TMPD/mysqlx" || { install_mariadb && return 0; }
   local root="" && root="$(find "$TMPD/mysqlx" -maxdepth 1 -mindepth 1 -type d | head -1)"
-  [ -x "$root/bin/mysqld" ] || return 1
+  [ -x "$root/bin/mysqld" ] || { install_mariadb && return 0; }
   rm -rf "$PREFIX/components/mysql"
   mkdir -p "$PREFIX/components/mysql"
   cp -a "$root/bin" "$root/lib" "$root/share" "$PREFIX/components/mysql/" 2>/dev/null || true
@@ -257,62 +313,22 @@ install_mysql() {
   apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends \
     libaio1t64 libaio1 libnuma1 libncurses6 libtinfo6 libzstd1 liblz4-1 \
     libssl3t64 libssl3 >/dev/null 2>&1 || true
-  local libdir="/usr/lib/x86_64-linux-gnu"
+  local libdir="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo x86_64-linux-gnu)"
   if [ ! -e "$libdir/libaio.so.1" ]; then
     for cand in "$libdir/libaio.so.1t64" "$libdir"/libaio.so.1t64.*; do
       if [ -e "$cand" ]; then ln -sfn "$cand" "$libdir/libaio.so.1" 2>/dev/null && break; fi
     done
   fi
-  local missing
-  missing="$("$PREFIX/components/mysql/bin/mysqld" --version 2>&1 | grep -o 'cannot open shared object file' || true)"
-  [ -z "$missing" ] || warn "mysqld 缺少动态库：$(ldd "$PREFIX/components/mysql/bin/mysqld" 2>/dev/null | awk '/not found/{print $1}' | tr '\n' ' ')"
-
-  # Ubuntu 24.04+ 已经没有 libaio1/libaio1t64，Oracle 的 8.0 minimal 包直接跑不起来。
-  # 与其让用户对着一个永远起不来的 MySQL，不如换成发行版自带的 MariaDB——
-  # 面板本来就兼容 mariadbd / mariadb-install-db。
   if ! "$PREFIX/components/mysql/bin/mysqld" --version >/dev/null 2>&1; then
     warn "内置 MySQL 在这台机器上缺库，改用发行版 MariaDB"
-    apt-get install "${APT_OPTS[@]}" -qq --no-install-recommends \
-      mariadb-server mariadb-client mariadb-server-core mariadb-client-core >/dev/null 2>&1 || true
-    systemctl disable --now mariadb >/dev/null 2>&1 || true
-    if [ -x /usr/sbin/mariadbd ] && [ -x /usr/bin/mariadb ]; then
-      rm -rf "$PREFIX/components/mysql"
-      mkdir -p "$PREFIX/components/mysql/bin"
-      ln -sfn /usr/sbin/mariadbd     "$PREFIX/components/mysql/bin/mariadbd"
-      ln -sfn /usr/bin/mariadb       "$PREFIX/components/mysql/bin/mysql"
-      ln -sfn /usr/bin/mariadb       "$PREFIX/components/mysql/bin/mariadb"
-      ln -sfn /usr/bin/mariadb-admin "$PREFIX/components/mysql/bin/mysqladmin"
-      ln -sfn /usr/bin/mariadb-dump  "$PREFIX/components/mysql/bin/mysqldump"
-      command -v mariadb-install-db >/dev/null 2>&1 \
-        || ln -sfn /usr/bin/mariadb-install-db "$PREFIX/components/mysql/bin/" 2>/dev/null || true
-      # 发行版的 mariadbd 带 AppArmor 配置，只允许 /var/lib/mysql；把我们的前缀
-      # 追加进 local 配置再重载，否则初始化会以「Permission denied」告终。
-      if [ -f /etc/apparmor.d/mariadbd ] && [ -f "$PREFIX/linux/mariadb.apparmor" ]; then
-        mkdir -p /etc/apparmor.d/local
-        sed "s#/opt/msweb#$PREFIX#g" "$PREFIX/linux/mariadb.apparmor" > /etc/apparmor.d/local/mariadbd
-        command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -r /etc/apparmor.d/mariadbd >/dev/null 2>&1 || true
-      fi
-      # MariaDB 没有 --initialize-insecure，用 mariadb-install-db；root 身份跑一次，
-      # 面板以后只管启动，不会再碰初始化。
-      if [ ! -d "$PREFIX/data/mysql/mysql" ]; then
-        mkdir -p "$PREFIX/data/mysql"
-        chown -R "$RUN_USER" "$PREFIX/data/mysql" 2>/dev/null || true
-        mariadb-install-db --datadir="$PREFIX/data/mysql" \
-          --auth-root-authentication-method=normal --skip-test-db --user="$RUN_USER" >/dev/null 2>&1 \
-          || warn "MariaDB 数据目录初始化失败，可在面板里点重试"
-      fi
-      ok "使用 MariaDB $(/usr/sbin/mariadbd --version 2>/dev/null | awk '{print $3}')"
-    else
-      warn "MariaDB 也没装上，MySQL 组件不可用"
-      return 1
-    fi
+    install_mariadb || { warn "MariaDB 也没装上，MySQL 组件不可用"; return 1; }
   fi
   return 0
 }
 
 install_frp() {
-  local tar="frp_0.61.0_linux_amd64.tar.gz"
-  fetch "$tar" "$TMPD/$tar" || return 1
+  local tar="frp_0.61.0_linux_${FRP_ARCH}.tar.gz"
+  fetch "$tar" "$TMPD/$tar" "https://github.com/fatedier/frp/releases/download/v0.61.0/$tar" || return 1
   mkdir -p "$TMPD/frp" && tar -xzf "$TMPD/$tar" -C "$TMPD/frp" || return 1
   local f && f="$(find "$TMPD/frp" -name frpc -type f | head -1)"
   [ -n "$f" ] || return 1
@@ -327,7 +343,9 @@ install_cloudflared() {
     ln -sfn "$(command -v cloudflared)" "$PREFIX/components/cloudflared/cloudflared"
     return 0
   fi
-  fetch "cloudflared-linux-amd64" "$TMPD/cloudflared" || return 1
+  local name="cloudflared-linux-${CF_ARCH}"
+  fetch "$name" "$TMPD/cloudflared" \
+    "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/${name}" || return 1
   mkdir -p "$PREFIX/components/cloudflared"
   cp "$TMPD/cloudflared" "$PREFIX/components/cloudflared/cloudflared"
   chmod +x "$PREFIX/components/cloudflared/cloudflared"
